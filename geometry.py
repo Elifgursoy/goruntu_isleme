@@ -163,3 +163,23 @@ def add_images(img1: np.ndarray, img2: np.ndarray, alpha: float = 0.5) -> np.nda
         
     result = alpha * img1.astype(float) + (1.0 - alpha) * img2.astype(float)
     return np.clip(result, 0, 255).astype(np.uint8)
+
+def divide_images(img1: np.ndarray, img2: np.ndarray) -> np.ndarray:
+    """Tarihi görüntüleri birbirinden bölerek farklılık analizi veya normalize etme işlemi"""
+    h1, w1 = img1.shape[:2]
+    h2, w2 = img2.shape[:2]
+    
+    if (h1, w1) != (h2, w2):
+        min_h, min_w = min(h1, h2), min(w1, w2)
+        img1 = img1[:min_h, :min_w]
+        img2 = img2[:min_h, :min_w]
+        
+    # Sıfıra bölmeyi önlemek için ufak bir epsilon eklenir (+1e-5)
+    result = img1.astype(float) / (img2.astype(float) + 1e-5)
+    
+    # Sonucu 0-255 aralığına geri çek (Normalize et)
+    max_val = np.max(result)
+    if max_val > 0:
+        result = (result / max_val) * 255.0
+        
+    return np.clip(result, 0, 255).astype(np.uint8)

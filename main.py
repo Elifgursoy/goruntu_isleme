@@ -3,13 +3,33 @@ import os
 import cv2
 import numpy as np
 
+def safe_imread(path):
+    try:
+        # OpenCV imread Türkçe karakterli yollarda None döndürür, bu yüzden np.fromfile + cv2.imdecode kullanıyoruz.
+        img_array = np.fromfile(path, dtype=np.uint8)
+        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+def safe_imwrite(path, img):
+    try:
+        # Türkçe karakterleri desteklemesi için imencode ile yazıyoruz
+        ext = os.path.splitext(path)[1]
+        is_success, im_buf_arr = cv2.imencode(ext, img)
+        if is_success:
+            im_buf_arr.tofile(path)
+            return True
+        return False
+    except Exception:
+        return False
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage, QPixmap
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, 
     QVBoxLayout, QHBoxLayout, QTabWidget, QSlider, QSpinBox, 
     QMessageBox, QFileDialog, QToolBar, QAction, QListWidget, 
-    QComboBox, QGroupBox, QSizePolicy
+    QComboBox, QGroupBox, QSizePolicy, QDialog, QCheckBox, QDoubleSpinBox
 )
 
 # Gerçek modüller ilerleyen aşamalarda kodlanana kadar, PyQt arayüzünün çökmemesi
@@ -45,6 +65,124 @@ try:
 except ImportError:
     analysis = DummyModule()
 
+class BatchProcessDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Toplu İşlem (Batch) Yöneticisi")
+        self.resize(500, 550)
+        
+        self.layout = QVBoxLayout(self)
+        
+        self.group_ops = QGroupBox("Uygulanacak Filtreleri Seçin ve Ayarlayın (Sırasıyla Uygulanır)")
+        self.vbox_ops = QVBoxLayout()
+        
+        # 1. Gri Dönüşüm
+        self.chk_gray = QCheckBox("Gri Dönüşüm (Grayscale)")
+        self.vbox_ops.addWidget(self.chk_gray)
+        
+        # 2. Binary Dönüşüm
+        h_bin = QHBoxLayout()
+        self.chk_binary = QCheckBox("Binary Dönüşüm")
+        self.spin_binary = QSpinBox()
+        self.spin_binary.setRange(0, 255)
+        self.spin_binary.setValue(128)
+        h_bin.addWidget(self.chk_binary)
+        h_bin.addWidget(QLabel("Eşik (0-255):"))
+        h_bin.addWidget(self.spin_binary)
+        h_bin.addStretch()
+        self.vbox_ops.addLayout(h_bin)
+        
+        # 3. Histogram Germe
+        self.chk_hist = QCheckBox("Histogram Germe (Stretching)")
+        self.vbox_ops.addWidget(self.chk_hist)
+        
+        # 4. Kontrast Artır
+        h_cont = QHBoxLayout()
+        self.chk_contrast = QCheckBox("Kontrast Artır")
+        self.spin_contrast = QDoubleSpinBox()
+        self.spin_contrast.setRange(0.1, 5.0)
+        self.spin_contrast.setSingleStep(0.1)
+        self.spin_contrast.setValue(1.5)
+        h_cont.addWidget(self.chk_contrast)
+        h_cont.addWidget(QLabel("Çarpan (0.1x - 5.0x):"))
+        h_cont.addWidget(self.spin_contrast)
+        h_cont.addStretch()
+        self.vbox_ops.addLayout(h_cont)
+        
+        # 5. Median Filtresi
+        h_med = QHBoxLayout()
+        self.chk_median = QCheckBox("Gürültü Temizle (Median)")
+        self.combo_median = QComboBox()
+        self.combo_median.addItems(["3", "5", "7", "9"])
+        h_med.addWidget(self.chk_median)
+        h_med.addWidget(QLabel("Kernel Boyutu (KxK):"))
+        h_med.addWidget(self.combo_median)
+        h_med.addStretch()
+        self.vbox_ops.addLayout(h_med)
+        
+        # 6. Keskinleştirme
+        h_unsharp = QHBoxLayout()
+        self.chk_unsharp = QCheckBox("Keskinleştirme (Unsharp Masking)")
+        self.spin_unsharp = QDoubleSpinBox()
+        self.spin_unsharp.setRange(0.1, 5.0)
+        self.spin_unsharp.setSingleStep(0.1)
+        self.spin_unsharp.setValue(1.5)
+        h_unsharp.addWidget(self.chk_unsharp)
+        h_unsharp.addWidget(QLabel("Güç/Strength:"))
+        h_unsharp.addWidget(self.spin_unsharp)
+        h_unsharp.addStretch()
+        self.vbox_ops.addLayout(h_unsharp)
+        
+        # 7. Kenar Çıkarma
+        self.chk_prewitt = QCheckBox("Kenar Çıkarma (Prewitt Edge)")
+        self.vbox_ops.addWidget(self.chk_prewitt)
+        
+        self.group_ops.setLayout(self.vbox_ops)
+        self.layout.addWidget(self.group_ops)
+        
+        self.input_files = []
+        self.output_folder = ""
+        
+        self.btn_in = QPushButton("1) İşlenecek Görüntüleri Seç (Birden fazla seçebilirsiniz)")
+        self.btn_in.clicked.connect(self.select_in)
+        self.lbl_in = QLabel("Görüntü seçilmedi")
+        
+        self.btn_out = QPushButton("2) Çıktı Klasörü Seç (Kaydedilecek Klasör)")
+        self.btn_out.clicked.connect(self.select_out)
+        self.lbl_out = QLabel("Seçilmedi")
+        
+        self.layout.addWidget(self.btn_in)
+        self.layout.addWidget(self.lbl_in)
+        self.layout.addWidget(self.btn_out)
+        self.layout.addWidget(self.lbl_out)
+        
+        self.btn_start = QPushButton("Toplu İşlemi Başlat")
+        self.btn_start.clicked.connect(self.accept)
+        self.btn_start.setStyleSheet("background-color: #4a90e2; color: white; font-weight: bold; margin-top: 10px; padding: 10px;")
+        self.layout.addWidget(self.btn_start)
+        
+    def select_in(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "İşlenecek Görüntüleri Seç", "", "Görüntü Dosyaları (*.png *.jpg *.jpeg *.bmp)")
+        if files:
+            self.input_files = files
+            self.lbl_in.setText(f"{len(files)} adet görüntü seçildi")
+            
+    def select_out(self):
+        folder = QFileDialog.getExistingDirectory(self, "Çıktı Klasörü Seç")
+        if folder:
+            self.output_folder = folder
+            self.lbl_out.setText(folder)
+            
+    def get_operations(self):
+        ops = []
+        if self.chk_gray.isChecked(): ops.append((preprocessing.rgb_to_gray, []))
+        if self.chk_binary.isChecked(): ops.append((preprocessing.gray_to_binary, [self.spin_binary.value()]))
+        if self.chk_hist.isChecked(): ops.append((enhancement.histogram_stretching, []))
+        if self.chk_contrast.isChecked(): ops.append((enhancement.contrast_enhancement, [self.spin_contrast.value()]))
+        if self.chk_median.isChecked(): ops.append((filtering.median_filter, [int(self.combo_median.currentText())]))
+        if self.chk_unsharp.isChecked(): ops.append((filtering.unsharp_mask, [self.spin_unsharp.value()]))
+        if self.chk_prewitt.isChecked(): ops.append((analysis.prewitt_edge_detection, []))
+        return ops
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -71,7 +209,7 @@ class MainWindow(QMainWindow):
         # Sol Panel (Orijinal)
         self.left_label = QLabel("Orijinal Görüntü\n(Henüz Yüklenmedi)")
         self.left_label.setAlignment(Qt.AlignCenter)
-        self.left_label.setStyleSheet("border: 2px dashed #666; background-color: #111; color: white;")
+        self.left_label.setStyleSheet("border: 2px dashed #555555; border-radius: 8px; background-color: #2b2b2b; color: #aaaaaa; font-size: 14px;")
         self.left_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.left_label.setMinimumSize(450, 450)
         top_h_layout.addWidget(self.left_label, stretch=2)
@@ -79,7 +217,7 @@ class MainWindow(QMainWindow):
         # Sağ Panel (İşlenmiş)
         self.right_label = QLabel("İşlenmiş Görüntü\n(Henüz Yüklenmedi)")
         self.right_label.setAlignment(Qt.AlignCenter)
-        self.right_label.setStyleSheet("border: 2px dashed #666; background-color: #111; color: white;")
+        self.right_label.setStyleSheet("border: 2px dashed #555555; border-radius: 8px; background-color: #2b2b2b; color: #aaaaaa; font-size: 14px;")
         self.right_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.right_label.setMinimumSize(450, 450)
         top_h_layout.addWidget(self.right_label, stretch=2)
@@ -103,7 +241,7 @@ class MainWindow(QMainWindow):
 
         # Alt Kısım: Butonlar ve Sekmeler
         self.tabs = QTabWidget()
-        self.tabs.setMaximumHeight(260)
+        self.tabs.setMaximumHeight(320)
         main_layout.addWidget(self.tabs)
 
         self.setup_tabs()
@@ -114,19 +252,19 @@ class MainWindow(QMainWindow):
         toolbar.setIconSize(toolbar.iconSize())
         self.addToolBar(toolbar)
 
-        action_load = QAction("📂 Görüntü Yükle", self)
+        action_load = QAction("Görüntü Yükle", self)
         action_load.triggered.connect(self.load_image)
         toolbar.addAction(action_load)
 
-        action_save = QAction("💾 Kaydet", self)
+        action_save = QAction("Kaydet", self)
         action_save.triggered.connect(self.save_image)
         toolbar.addAction(action_save)
 
-        action_reset = QAction("🔄 Sıfırla (Reset)", self)
+        action_reset = QAction("Sıfırla (Reset)", self)
         action_reset.triggered.connect(self.reset_image)
         toolbar.addAction(action_reset)
 
-        action_batch = QAction("🚀 Toplu İşlem (Batch)", self)
+        action_batch = QAction("Toplu İşlem (Batch)", self)
         action_batch.triggered.connect(self.batch_process)
         toolbar.addAction(action_batch)
 
@@ -239,6 +377,14 @@ class MainWindow(QMainWindow):
         btn_avg = QPushButton("Image Averaging (Ortalama / Gürültü Azaltma) - 2. Görüntüyü Seç")
         btn_avg.clicked.connect(self.do_image_averaging)
         t3_layout.addWidget(btn_avg)
+
+        btn_add = QPushButton("Aritmetik İşlem: İki Görüntüyü Ekle (Harmanla) - 2. Görüntüyü Seç")
+        btn_add.clicked.connect(self.do_image_addition)
+        t3_layout.addWidget(btn_add)
+
+        btn_div = QPushButton("Aritmetik İşlem: İki Görüntüyü Böl (Fark/Normalize) - 2. Görüntüyü Seç")
+        btn_div.clicked.connect(self.do_image_division)
+        t3_layout.addWidget(btn_div)
 
         t3_layout.addStretch()
         self.tabs.addTab(tab3_widget, "İyileştirme")
@@ -375,18 +521,42 @@ class MainWindow(QMainWindow):
         
         file_name, _ = QFileDialog.getOpenFileName(self, "2. Görüntüyü Seç (Averaging)", "", "Görüntü Dosyaları (*.png *.jpg *.jpeg *.bmp)")
         if file_name:
-            # OpenCV sadece okuma amaciyla serbest!
-            img2 = cv2.imread(file_name)
+            # OpenCV sadece okuma amaciyla serbest! (Türkçe yol uyumlu)
+            img2 = safe_imread(file_name)
             if img2 is not None:
                 self.apply_operation("Image Averaging (Ortalama Alma)", enhancement.image_averaging, img2)
+            else:
+                QMessageBox.warning(self, "Hata", "İkinci görüntü okunamadı!")
+
+    def do_image_addition(self):
+        if self.current_image is None: 
+            QMessageBox.warning(self, "Hata", "Lütfen önce ana (1.) görüntüyü yükleyin!")
+            return
+        file_name, _ = QFileDialog.getOpenFileName(self, "2. Görüntüyü Seç (Ekleme)", "", "Görüntü Dosyaları (*.png *.jpg *.jpeg *.bmp)")
+        if file_name:
+            img2 = safe_imread(file_name)
+            if img2 is not None:
+                self.apply_operation("Görüntü Ekleme (Aritmetik)", geometry.add_images, img2)
+            else:
+                QMessageBox.warning(self, "Hata", "İkinci görüntü okunamadı!")
+
+    def do_image_division(self):
+        if self.current_image is None: 
+            QMessageBox.warning(self, "Hata", "Lütfen önce ana (1.) görüntüyü yükleyin!")
+            return
+        file_name, _ = QFileDialog.getOpenFileName(self, "2. Görüntüyü Seç (Bölme)", "", "Görüntü Dosyaları (*.png *.jpg *.jpeg *.bmp)")
+        if file_name:
+            img2 = safe_imread(file_name)
+            if img2 is not None:
+                self.apply_operation("Görüntü Bölme (Aritmetik)", geometry.divide_images, img2)
             else:
                 QMessageBox.warning(self, "Hata", "İkinci görüntü okunamadı!")
 
     def load_image(self):
         file_name, _ = QFileDialog.getOpenFileName(self, "Görüntü Seç", "", "Görüntü Dosyaları (*.png *.jpg *.jpeg *.bmp)")
         if file_name:
-            # Opencv imread SERBEST Işığı altında okunuyor
-            self.original_image = cv2.imread(file_name)
+            # Opencv imread SERBEST Işığı altında okunuyor (Türkçe karakter destekli)
+            self.original_image = safe_imread(file_name)
             if self.original_image is not None:
                 self.current_image = self.original_image.copy()
                 self.history.clear()
@@ -404,8 +574,8 @@ class MainWindow(QMainWindow):
             
         file_name, _ = QFileDialog.getSaveFileName(self, "İşlenmiş Görüntüyü Kaydet", "islenmis_goruntu.jpg", "JPEG Images (*.jpg);;PNG Images (*.png);;BMP Images (*.bmp)")
         if file_name:
-            # Opencv imwrite kısıtlamalara uyarak veri yazmak için kullanılıyor
-            cv2.imwrite(file_name, self.current_image)
+            # Opencv imwrite kısıtlamalara uyarak veri yazmak için kullanılıyor (Türkçe karakter destekli)
+            safe_imwrite(file_name, self.current_image)
             QMessageBox.information(self, "Başarılı", f"Dosya başarıyla kaydedildi:\n{file_name}")
 
     def reset_image(self):
@@ -417,41 +587,77 @@ class MainWindow(QMainWindow):
             self.update_image_display(self.current_image, self.right_label)
 
     def batch_process(self):
-        """Toplu İşlem Mantığı: History listesindeki işlemleri okuyup seçili klasördeki tüm fotoğraflara uygula"""
-        if not self.history:
-            QMessageBox.warning(self, "Uyarı", "Toplu işlemler için işlem geçmişi boş!\nLütfen önce tek bir fotoğraf yükleyip filtrelerinizi (İşlem Sırası) oluşturun.")
-            return
-
-        input_folder = QFileDialog.getExistingDirectory(self, "1) GİRDİ Klasörünü Seç (Klasördeki tüm fotoğraflar işlenecek)")
-        if not input_folder: return
-        
-        output_folder = QFileDialog.getExistingDirectory(self, "2) ÇIKTI Klasörünü Seç (İşlenmiş fotoğraflar buraya kaydedilecek)")
-        if not output_folder: return
-        
-        try:
-            processed_count = 0
-            for filename in os.listdir(input_folder):
-                if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp')):
-                    file_path = os.path.join(input_folder, filename)
-                    img = cv2.imread(file_path)
-                    if img is None: continue
+        """Kullanıcının seçtiği işlemleri içeren yeni Toplu İşlem penceresini açar"""
+        dialog = BatchProcessDialog(self)
+        if dialog.exec_():
+            if not dialog.input_files or not dialog.output_folder:
+                QMessageBox.warning(self, "Uyarı", "Lütfen hem işlenecek görüntüleri hem de kaydedilecek çıktı klasörünü seçin!")
+                return
+            
+            ops = dialog.get_operations()
+            if not ops:
+                QMessageBox.warning(self, "Uyarı", "Hiçbir işlem/filtre seçmediniz!")
+                return
+                
+            try:
+                processed_count = 0
+                last_processed_img = None
+                
+                for file_path in dialog.input_files:
+                    filename = os.path.basename(file_path)
+                    original_img = safe_imread(file_path)
+                    if original_img is None: continue
                     
-                    # History'deki işlemleri sırasıyla bu görüntü matrisine uygula
-                    for op_name, op_func, op_args, _ in self.history:
+                    # Ana ekranda canlı (orijinal) göster
+                    self.update_image_display(original_img, self.left_label)
+                    QApplication.processEvents()
+
+                    img = original_img.copy()
+                    
+                    # Seçilen işlemleri sırasıyla bu görüntüye uygula
+                    for op_func, op_args in ops:
                         res = op_func(img, *op_args)
                         if res is not None:
                             img = res
                     
-                    # Kaydet
-                    out_path = os.path.join(output_folder, filename)
-                    cv2.imwrite(out_path, img)
+                    # Çıktı klasörüne kaydet
+                    out_path = os.path.join(dialog.output_folder, filename)
+                    safe_imwrite(out_path, img)
                     processed_count += 1
                     
-            QMessageBox.information(self, "Başarılı", f"Toplu batch işlemi tamamlandı!\nBaşarıyla işlenen dosya sayısı: {processed_count}")
-        except NotImplementedError as e:
-            QMessageBox.warning(self, "Sistem Bilgisi", f"Henüz kodlanmamış bir modül (1. Aşamada) kullandınız:\n{str(e)}")
-        except Exception as e:
-            QMessageBox.critical(self, "Toplu İşlem Hatası", f"Toplu işlem başarısız oldu:\n{str(e)}")
+                    last_processed_img = img
+                    # İşlenmiş halini ana ekranda canlı (işlenmiş) göster
+                    self.update_image_display(img, self.right_label)
+                    QApplication.processEvents()
+                        
+                QMessageBox.information(self, "Başarılı", f"Toplu batch işlemi tamamlandı!\nBaşarıyla işlenen dosya sayısı: {processed_count}")
+                
+                # Kullanıcıya işlemin sonucunu (son dosya üzerinden) pop-up olarak göster
+                if processed_count > 0 and last_processed_img is not None:
+                    preview_dialog = QDialog(self)
+                    preview_dialog.setWindowTitle("Örnek İşlem Sonucu (Son Fotoğraf)")
+                    preview_dialog.resize(700, 700)
+                    pv_layout = QVBoxLayout(preview_dialog)
+                    
+                    lbl_info = QLabel("Seçtiğiniz filtrelerin klasördeki fotoğraflara uygulanmış son hali (Örnek Önizleme):")
+                    lbl_info.setStyleSheet("font-weight: bold; font-size: 14px;")
+                    pv_layout.addWidget(lbl_info)
+                    
+                    lbl_preview = QLabel()
+                    lbl_preview.setAlignment(Qt.AlignCenter)
+                    lbl_preview.setStyleSheet("border: 2px solid #555555; background-color: #1e1e2e;")
+                    self.update_image_display(last_processed_img, lbl_preview)
+                    pv_layout.addWidget(lbl_preview, stretch=1)
+                    
+                    btn_ok = QPushButton("Kapat")
+                    btn_ok.clicked.connect(preview_dialog.accept)
+                    btn_ok.setStyleSheet("background-color: #4a90e2; padding: 10px; font-weight: bold;")
+                    pv_layout.addWidget(btn_ok)
+                    
+                    preview_dialog.exec_()
+                    
+            except Exception as e:
+                QMessageBox.critical(self, "Toplu İşlem Hatası", f"Toplu işlem başarısız oldu:\n{str(e)}")
 
     def update_image_display(self, img_array, label):
         """
@@ -491,11 +697,46 @@ class MainWindow(QMainWindow):
             self.update_image_display(self.current_image, self.right_label)
         super().resizeEvent(event)
 
+MODERN_STYLE = """
+QMainWindow, QDialog { background-color: #2b2b2b; }
+QWidget { color: #e8e8e8; font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; }
+QLabel { color: #e8e8e8; }
+QGroupBox { border: 1px solid #555555; border-radius: 4px; margin-top: 1.5ex; font-weight: 500; color: #ffffff; }
+QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; padding: 0 5px; left: 10px; }
+QPushButton { background-color: #4b4d4f; border: 1px solid #555555; border-radius: 4px; padding: 6px 14px; color: #ffffff; }
+QPushButton:hover { background-color: #5c5e60; border: 1px solid #777777; }
+QPushButton:pressed { background-color: #3c3f41; }
+QTabWidget::pane { border: 1px solid #555555; border-radius: 4px; background-color: #3c3f41; }
+QTabBar::tab { background-color: #353535; color: #aaaaaa; padding: 6px 16px; border-top-left-radius: 4px; border-top-right-radius: 4px; margin-right: 2px; }
+QTabBar::tab:selected { background-color: #3c3f41; color: #ffffff; border-bottom: 2px solid #4a90e2; }
+QTabBar::tab:hover:!selected { background-color: #4b4d4f; color: #e8e8e8; }
+QSlider::groove:horizontal { border: 1px solid #555555; height: 4px; background: #2b2b2b; border-radius: 2px; }
+QSlider::handle:horizontal { background: #e8e8e8; border: 1px solid #aaaaaa; width: 12px; margin: -4px 0; border-radius: 6px; }
+QSlider::handle:horizontal:hover { background: #ffffff; border: 1px solid #4a90e2; }
+QListWidget { background-color: #3c3f41; border: 1px solid #555555; border-radius: 4px; padding: 4px; outline: none; }
+QListWidget::item { padding: 6px; border-bottom: 1px solid #4b4d4f; }
+QListWidget::item:selected { background-color: #4a90e2; color: #ffffff; }
+QListWidget::item:hover:!selected { background-color: #4b4d4f; }
+QSpinBox, QDoubleSpinBox, QComboBox { background-color: #4b4d4f; border: 1px solid #555555; border-radius: 3px; padding: 4px; color: #e8e8e8; }
+QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border: 1px solid #4a90e2; }
+QComboBox QAbstractItemView { background-color: #3c3f41; color: #e8e8e8; selection-background-color: #4a90e2; selection-color: #ffffff; border: 1px solid #555555; }
+QToolBar { background-color: #3c3f41; border-bottom: 1px solid #555555; spacing: 8px; padding: 4px; }
+QToolButton { background-color: transparent; color: #e8e8e8; padding: 5px 10px; border-radius: 3px; }
+QToolButton:hover { background-color: #4b4d4f; }
+QCheckBox { spacing: 8px; font-size: 14px; }
+QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid #555555; border-radius: 4px; background-color: #3c3f41; }
+QCheckBox::indicator:hover { border: 1px solid #4a90e2; }
+QCheckBox::indicator:checked { background-color: #4a90e2; border: 1px solid #4a90e2; }
+QMessageBox { background-color: #2b2b2b; }
+QMessageBox QLabel { color: #e8e8e8; background-color: transparent; font-size: 13px; }
+"""
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     
     # Koyu Temaya (Dark Mode) yakın modern OS stili Fusion
     app.setStyle("Fusion")
+    app.setStyleSheet(MODERN_STYLE)
     
     window = MainWindow()
     window.show()
